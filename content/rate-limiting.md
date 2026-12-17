@@ -1,3 +1,11 @@
+---
+title: Jak działa rate limiting: token bucket, leaky bucket i sliding window
+description: Fixed window, sliding window, token bucket i leaky bucket: jak działają, czym się różnią, który wybrać i jak przenieść limity na wiele serwerów z Redisem.
+date: 2026-12-17
+tags: api, algorytmy, backend, redis
+kind: Własny artykuł
+---
+
 # Jak działa rate limiting: token bucket, leaky bucket i sliding window
 
 ---
