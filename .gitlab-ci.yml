@@ -1,0 +1,10 @@
+# Publikuje zawartość katalogu public/ jako stronę GitLab Pages.
+pages:
+  stage: deploy
+  script:
+    - echo "Publikuję katalog public/"
+  artifacts:
+    paths:
+      - public
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

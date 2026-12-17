@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pages-test</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: Canvas;
+      color: CanvasText;
+    }
+    main { max-width: 36rem; padding: 2rem; text-align: center; }
+    h1 { font-size: 2.2rem; margin: 0 0 .5rem; }
+    p { line-height: 1.6; opacity: .85; }
+    .ok {
+      display: inline-block;
+      margin-top: 1rem;
+      padding: .35rem .9rem;
+      border-radius: 999px;
+      background: #2e7d32;
+      color: #fff;
+      font-weight: 600;
+    }
+    footer { margin-top: 2rem; font-size: .85rem; opacity: .6; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>GitLab Pages działa</h1>
+    <p>To jest strona testowa z repozytorium <code>pages-test</code>, zbudowana i opublikowana przez GitLab CI.</p>
+    <span class="ok">✓ wdrożono</span>
+    <footer>Ostatnie wdrożenie: <span id="d"></span></footer>
+  </main>
+  <script>
+    document.getElementById("d").textContent = new Date(document.lastModified).toLocaleString("pl-PL");
+  </script>
+</body>
+</html>
