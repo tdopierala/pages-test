@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>$page_title</title>
+  <meta name="description" content="$meta_description">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/style.css">
+  <link rel="stylesheet" href="assets/pygments.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./"><span class="brand-prompt">~/</span>$site<span class="cursor" aria-hidden="true"></span></a>
+      <nav class="topnav">
+        <a href="./">Artykuły</a>
+        <a href="$repo">Źródło strony</a>
+      </nav>
+    </div>
+  </header>
+  <main id="main">
+$content
+  </main>
+  <footer class="sitefoot">
+    <p><span class="mono">$site</span> · artykuły o IT po polsku · $year</p>
+    <p>Strona statyczna generowana skryptem <code>build.py</code> i publikowana przez GitHub Pages.</p>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,13 @@
+    <section class="hero">
+      <p class="hero-cmd"><span class="ps1">$$</span> ls -t artykuly/ | wc -l<br><span class="out">$count</span></p>
+      <h1>Notatnik IT</h1>
+      <p class="hero-sub">Artykuły o programowaniu, sieciach i systemach, po polsku. Z kodem, który da się uruchomić.</p>
+    </section>
+    <section class="listing" aria-label="Lista artykułów">
+      <div class="filters" role="group" aria-label="Filtruj po tagu">
+        <button type="button" class="filter is-active" data-tag="">wszystkie</button>$filters
+      </div>
+      <ul class="cards">
+$cards
+      </ul>
+    </section>

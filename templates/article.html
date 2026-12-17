@@ -1,0 +1,17 @@
+    <article class="article $has_toc">
+      <header class="article-head">
+        <a class="back" href="./">← wszystkie artykuły</a>
+        <ul class="tags">$tags</ul>
+        <h1>$title</h1>
+        <p class="lead">$description</p>
+        <p class="meta">
+          <time datetime="$date_iso">$date</time>
+          <span>$minutes min czytania</span>
+          <span class="kind">$kind</span>
+        </p>
+      </header>
+      $toc
+      <div class="prose">
+$body
+      </div>
+    </article>
