@@ -27,14 +27,14 @@ Dla każdego zobaczysz, jak działa, krótką implementację w JavaScripcie oraz
 
 ### Co omówimy
 
-- [[#Czym jest rate limiting?]]
-- [[#1. Fixed window counter]]
-- [[#2. Sliding window]]
-- [[#3. Token bucket]]
-- [[#4. Leaky bucket]]
-- [[#Który algorytm wybrać?]]
-- [[#Wdrożenie produkcyjne]]
-- [[#Podsumowanie]]
+- [Czym jest rate limiting?](#czym-jest-rate-limiting)
+- [1. Fixed window counter](#1-fixed-window-counter)
+- [2. Sliding window](#2-sliding-window)
+- [3. Token bucket](#3-token-bucket)
+- [4. Leaky bucket](#4-leaky-bucket)
+- [Który algorytm wybrać?](#który-algorytm-wybrać)
+- [Wdrożenie produkcyjne](#wdrożenie-produkcyjne)
+- [Podsumowanie](#podsumowanie)
 
 ### Wymagania wstępne
 
