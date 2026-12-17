@@ -1,460 +1,485 @@
----
-title: Rate limiting: algorytmy i wdrożenie
-description: Fixed window, sliding window, token bucket i leaky bucket: jak działają, czym się różnią, który wybrać i jak przenieść limity na wiele serwerów z Redisem.
-date: 2026-12-17
-tags: api, algorytmy, backend, redis
-kind: Własny artykuł
+# Jak działa rate limiting: token bucket, leaky bucket i sliding window
+
 ---
 
-> [!info] O tym artykule
-> Własne opracowanie tematu, ułożone według tych samych punktów co artykuł Rohita Lakhotii [„How Rate Limiting Works”](https://www.freecodecamp.org/news/how-rate-limiting-works-token-bucket-leaky-bucket-and-sliding-window-explained/) na freeCodeCamp. Tekst, przykłady i kod są napisane od nowa.
+Załóżmy, że właśnie udostępniłeś publiczne API. Ruch jest stabilny i wszystko działa tak, jak się spodziewasz.
 
-## Wymagania wstępne
+Nagle jeden z konsumentów API zaczyna wywoływać je w pętli. W ciągu kilku minut wysyła 5000 żądań na sekundę. Baza danych i serwer zwalniają, a wszyscy pozostali użytkownicy zaczynają dostawać timeouty.
 
-- Podstawy HTTP: kody odpowiedzi, nagłówki.
-- Czytanie prostego kodu w Pythonie (klasy, słowniki, `time`).
-- Do sekcji produkcyjnej: ogólne pojęcie o Redisie (klucz–wartość w pamięci, współdzielony przez wiele procesów).
+**Rate limiting** (ograniczanie liczby żądań) może temu zapobiec. Wyznacza górny limit żądań, jakie klient może wysłać w danym okresie, dzięki czemu jeden wadliwy klient nie położy usługi wszystkim pozostałym.
 
-> [!tip] Nazewnictwo
-> Nazw algorytmów nie tłumaczę na siłę. W polskich tekstach i rozmowach i tak mówi się „token bucket”, a nie „wiadro z żetonami”. Polskie odpowiedniki podaję tylko w nawiasach.
+Sama idea jest prosta, ale można ją zaimplementować na kilka sposobów, a każdy z nich inaczej zachowuje się przy ruchu przychodzącym seriami. W tym artykule poznasz cztery najpopularniejsze algorytmy:
 
-## Czym jest rate limiting
+1. Fixed window counter (licznik stałego okna)
+2. Sliding window (okno przesuwne) — w wariancie z logiem i z licznikiem
+3. Token bucket (wiadro z żetonami)
+4. Leaky bucket (dziurawe wiadro)
 
-**Rate limiting** (ograniczanie liczby żądań) to zasada: *jeden klient może wykonać najwyżej N operacji w czasie T*. Wszystko ponad limit jest odrzucane, opóźniane albo kolejkowane.
+Dla każdego zobaczysz, jak działa, krótką implementację w JavaScripcie oraz w jakich sytuacjach przestaje się sprawdzać. Na końcu znajdziesz tabelę porównawczą, która pomoże wybrać podejście najlepsze dla Twojego projektu.
 
-Po co to robić:
+### Co omówimy
 
-| Cel | Przykład |
-|---|---|
-| Ochrona przed nadużyciami | Ktoś zgaduje hasła logowania 1000 razy na sekundę. |
-| Ochrona przed przeciążeniem | Błędny skrypt klienta wpada w pętlę i zalewa API żądaniami. |
-| Uczciwy podział zasobów | Jeden duży klient nie może zabrać całej przepustowości pozostałym. |
-| Kontrola kosztów | Każde żądanie wywołuje płatne API (np. model AI, SMS, mapa). |
-| Model biznesowy | Plan darmowy: 100 żądań/h, plan płatny: 10 000 żądań/h. |
+- [[#Czym jest rate limiting?]]
+- [[#1. Fixed window counter]]
+- [[#2. Sliding window]]
+- [[#3. Token bucket]]
+- [[#4. Leaky bucket]]
+- [[#Który algorytm wybrać?]]
+- [[#Wdrożenie produkcyjne]]
+- [[#Podsumowanie]]
 
-Każdy limiter odpowiada na cztery pytania:
+### Wymagania wstępne
 
-1. **Kogo liczymy?** Klucz limitu: adres IP, ID użytkownika, klucz API, organizacja, czasem para *użytkownik + endpoint*.
-2. **Ile wolno?** Np. 100 żądań.
-3. **W jakim czasie?** Np. na minutę.
-4. **Co z nadmiarem?** Najczęściej odpowiedź `429 Too Many Requests`. Czasem kolejka albo spowolnienie.
+Powinieneś swobodnie czytać podstawowy JavaScript (klasy, `Map`, `Date.now()`) i mieć ogólne pojęcie o tym, czym jest HTTP API. Nie potrzebujesz żadnej wcześniejszej wiedzy o rate limitingu.
 
-Różnice między algorytmami sprowadzają się do tego, *jak dokładnie liczą czas* i *jak traktują nagłe skoki ruchu* (ang. *burst*).
+## Czym jest rate limiting?
 
-> [!example] Wspólny interfejs
-> Wszystkie przykłady poniżej mają tę samą metodę `allow(key, now=None) -> bool`. Parametr `now` pozwala podać czas ręcznie, co bardzo ułatwia testy. Domyślnie używany jest `time.monotonic()`, czyli zegar, który nie cofa się przy zmianie czasu systemowego.
+Rate limiter stoi przed Twoją usługą i dla każdego przychodzącego żądania odpowiada na jedno pytanie: czy to żądanie należy teraz przepuścić, czy odrzucić?
 
-## 1. Fixed window counter (stałe okno)
+Żeby na nie odpowiedzieć, potrzebuje kilku informacji:
 
-Najprostszy pomysł: dzielimy czas na równe okna (np. pełne minuty) i dla każdego klucza liczymy żądania w bieżącym oknie. Gdy licznik dojdzie do limitu, odrzucamy kolejne żądania aż do początku następnego okna.
+- **Klucza**, który identyfikuje, kto wysyła żądanie. Zwykle jest to klucz API, identyfikator użytkownika lub adres IP.
+- **Limitu**, np. „100 żądań na minutę”.
+- **Stanu**, który śledzi, jaką część limitu dany klucz już wykorzystał.
 
-```text
-limit = 5 / minutę
+Gdy klient przekroczy limit, w HTTP API przyjęło się odrzucać żądanie z kodem statusu `429 Too Many Requests`. Wiele API wysyła też nagłówek `Retry-After`, który informuje klienta, ile powinien odczekać przed ponowną próbą.
 
-12:00:00 ─────────────── 12:01:00 ─────────────── 12:02:00
-  ✓ ✓ ✓ ✓ ✓ ✗ ✗           ✓ ✓ ✓
-  licznik: 5 (pełny)       licznik: 3 (nowe okno, zerowanie)
+Jeszcze jedno pojęcie, które będzie się przewijać przez cały artykuł, to **burst** (seria). Burst to krótki skok liczby żądań, które przychodzą tuż po sobie — np. strona, która w chwili załadowania wysyła 20 wywołań API.
+
+Wybór algorytmu w dużej mierze sprowadza się do jednego pytania: **jak traktować serie?** Niektóre algorytmy na nie pozwalają, inne je wygładzają, a jeszcze inne przypadkiem przepuszczają znacznie więcej, niż zamierzałeś. Od tego ostatniego przypadku zaczniemy.
+
+## 1. Fixed window counter
+
+Licznik stałego okna to najprostszy rate limiter, jaki można zbudować. Dzielisz czas na stałe bloki (np. po jednej minucie) i dla każdego klucza trzymasz licznik dla bieżącego bloku. Każde żądanie zwiększa licznik o jeden. Jeśli licznik przekroczy limit, żądanie zostaje odrzucone. Gdy zaczyna się kolejna minuta, licznik wraca do zera.
+
+```javascript
+class FixedWindowLimiter {
+  constructor(limit, windowMs) {
+    this.limit = limit;
+    this.windowMs = windowMs;
+    this.counters = new Map(); // klucz -> { window, count }
+  }
+
+  allow(key) {
+    const window = Math.floor(Date.now() / this.windowMs);
+    const entry = this.counters.get(key);
+
+    if (!entry || entry.window !== window) {
+      // Pierwsze żądanie w nowym oknie: zerujemy licznik
+      this.counters.set(key, { window, count: 1 });
+      return true;
+    }
+
+    if (entry.count < this.limit) {
+      entry.count++;
+      return true;
+    }
+
+    return false;
+  }
+}
+
+const limiter = new FixedWindowLimiter(100, 60_000); // 100 żądań na minutę
 ```
 
-```python
-import time
+`Math.floor(Date.now() / this.windowMs)` zamienia bieżący znacznik czasu na numer okna. Każdy znacznik czasu z tej samej minuty daje ten sam numer, więc wszystkie dzielą jeden licznik.
 
+To rozwiązanie jest tanie: jedna liczba na klucz i stały czas obsługi każdego żądania. Łatwo też przewidzieć jego zachowanie, dlatego spotkasz je w wielu prawdziwych systemach.
 
-class FixedWindowCounter:
-    def __init__(self, limit: int, window: float):
-        self.limit = limit
-        self.window = window          # długość okna w sekundach
-        self.counters = {}            # key -> (numer_okna, licznik)
+### Problem granicy okna
 
-    def allow(self, key, now=None) -> bool:
-        now = time.monotonic() if now is None else now
-        window_id = int(now // self.window)
-        current_id, count = self.counters.get(key, (window_id, 0))
-        if current_id != window_id:   # zaczęło się nowe okno
-            count = 0
-        if count >= self.limit:
-            self.counters[key] = (window_id, count)
-            return False
-        self.counters[key] = (window_id, count + 1)
-        return True
+Stałe okna mają jedną dobrze znaną wadę. Załóżmy, że limit wynosi 100 żądań na minutę, a klient wysyła:
+
+- 100 żądań o 12:00:59
+- 100 żądań o 12:01:00
+
+Pierwsza paczka trafia na koniec okna 12:00, a druga na początek okna 12:01. Każde okno widzi dokładnie 100 żądań, więc wszystkie zostają przepuszczone.
+
+![e8069ee7-e61a-40d9-9147-3045cac08c71](https://cdn.hashnode.com/uploads/covers/5e67b2064d4d590c43258f2f/e8069ee7-e61a-40d9-9147-3045cac08c71.png)
+
+Jednak z punktu widzenia serwera właśnie przyszło 200 żądań w ciągu mniej więcej sekundy. To źle, bo limit jest w gruncie rzeczy obietnicą dotyczącą obciążenia. Wybrałeś 100 na minutę, bo tyle Twoje serwery i baza danych bez trudu obsłużą od jednego klienta, gdy żądania rozkładają się na całą minutę.
+
+200 żądań w jednej sekundzie to zupełnie inne obciążenie. Przez tę jedną sekundę klient uderza w Ciebie z prędkością około 200 żądań na sekundę, podczas gdy 100 na minutę daje średnio mniej niż 2 na sekundę. Taki skok może wyczerpać pulę połączeń z bazą danych, zapełnić pulę workerów i spowolnić odpowiedzi dla wszystkich pozostałych użytkowników.
+
+To dokładnie ta sytuacja, której rate limiter miał zapobiec — i właśnie po to istnieje kolejna rodzina algorytmów.
+
+## 2. Sliding window
+
+Okno przesuwne eliminuje moment resetu. Zamiast pytać „ile żądań przyszło w tej kalendarzowej minucie?”, pyta „ile żądań przyszło w ciągu ostatnich 60 sekund, licząc wstecz od teraz?”. Okno przesuwa się z każdym żądaniem, więc nie ma krawędzi, którą dałoby się wykorzystać.
+
+Są dwa popularne sposoby, by to zbudować.
+
+### Sliding window log
+
+Pierwszy sposób to tzw. **sliding window log** (log okna przesuwnego). To podejście dokładne, w przeciwieństwie do szacunku, który zobaczysz w następnym podrozdziale. Przechowuje zapis („log”) czasu każdego przepuszczonego żądania, dzięki czemu może precyzyjnie policzyć, ile z nich mieści się w ostatnich 60 sekundach.
+
+```javascript
+class SlidingWindowLog {
+  constructor(limit, windowMs) {
+    this.limit = limit;
+    this.windowMs = windowMs;
+    this.logs = new Map(); // klucz -> tablica znaczników czasu
+  }
+
+  allow(key) {
+    const now = Date.now();
+    const log = this.logs.get(key) ?? [];
+
+    // Usuwamy znaczniki czasu, które wysunęły się poza okno
+    while (log.length > 0 && log[0] <= now - this.windowMs) {
+      log.shift();
+    }
+
+    if (log.length < this.limit) {
+      log.push(now);
+      this.logs.set(key, log);
+      return true;
+    }
+
+    this.logs.set(key, log);
+    return false;
+  }
+}
 ```
 
-**Zalety:** jedna liczba na klucz, banalna implementacja, w Redisie wystarczą `INCR` i `EXPIRE`. Łatwo też wytłumaczyć limit klientowi („100 na minutę, licznik zeruje się o pełnej minucie”).
+Oto krok po kroku, jak ten kod wyznacza okno przesuwne:
 
-### Problem granicy okien
+1. Każdy klucz ma własną tablicę znaczników czasu. Nowe znaczniki zawsze trafiają na koniec, więc tablica pozostaje posortowana od najstarszego do najnowszego.
+2. Gdy przychodzi żądanie, `now - this.windowMs` wyznacza początek okna przesuwnego: moment dokładnie 60 sekund temu. Każdy znacznik czasu z tej chwili lub wcześniejszy wysunął się już poza okno.
+3. Pętla `while` usuwa znaczniki z początku tablicy, dopóki są za stare. Ponieważ tablica jest posortowana, pierwszy znacznik mieszczący się w oknie oznacza, że wszystkie kolejne też się w nim mieszczą — pętla może się więc w tym miejscu zatrzymać.
+4. To, co zostaje w tablicy, to dokładnie żądania przepuszczone w ciągu ostatnich 60 sekund. Jeśli jest ich mniej niż `limit`, nowe żądanie zostaje przepuszczone, a jego znacznik czasu dopisany. W przeciwnym razie żądanie jest odrzucane i nic nie zostaje zapisane, więc odrzucone żądania nie obciążają limitu klienta.
 
-Fixed window ma jedną poważną wadę: licznik zeruje się skokowo, więc **na styku dwóch okien klient może wysłać prawie dwa razy więcej**, niż mówi limit.
+Przykład z limitem 5 na minutę. Przepuszczono żądania o 12:00:10, 12:00:20, 12:00:30, 12:00:40 i 12:00:50.
 
-```text
-limit = 100 / minutę
+- Nowe żądanie przychodzi o 12:01:05. Okno zaczyna się o 12:00:05, więc wszystkie pięć znaczników wciąż się w nim mieści. Log jest pełny, więc żądanie zostaje odrzucone.
+- Kolejne żądanie przychodzi o 12:01:15. Teraz okno zaczyna się o 12:00:15, więc pętla usuwa 12:00:10. Zostają cztery znaczniki, więc żądanie zostaje przepuszczone, a 12:01:15 trafia do logu.
 
-            okno A                      okno B
-12:00:00 ──────────── 12:00:59 │ 12:01:00 ──────────── 12:01:59
-                      100 żądań│100 żądań
-                         └──── 2 sekundy ────┘
-                         200 żądań przepuszczonych
+Zauważ, że okno w ogóle nie jest powiązane z minutami na zegarze. Zawsze obejmuje 60 sekund tuż przed bieżącym żądaniem, dlatego nie ma granicy, którą klient mógłby wykorzystać.
+
+To rozwiązanie jest idealnie dokładne. W przykładzie 12:00:59 / 12:01:00 druga paczka 100 żądań zostałaby odrzucona, bo pierwsze 100 wciąż mieści się w ostatnich 60 sekundach.
+
+![7bef10bf-c85b-4db3-8848-410d26c7d0be](https://cdn.hashnode.com/uploads/covers/5e67b2064d4d590c43258f2f/7bef10bf-c85b-4db3-8848-410d26c7d0be.png)
+
+Ceną jest pamięć. Limit 1000 żądań na godzinę oznacza przechowywanie do 1000 znaczników czasu na klucz. Pomnóż to przez milion kluczy API, a robi się drogo.
+
+### Sliding window counter
+
+Licznik okna przesuwnego to sprytny kompromis. Podobnie jak stałe okno trzyma tylko dwie liczby na klucz, ale wykorzystuje je do oszacowania, co zobaczyłoby prawdziwe okno przesuwne.
+
+![cfcd5010-45ca-40d2-872c-24992fef7ff2](https://cdn.hashnode.com/uploads/covers/5e67b2064d4d590c43258f2f/cfcd5010-45ca-40d2-872c-24992fef7ff2.png)
+
+Przechowuje liczbę żądań dla bieżącego stałego okna i dla poprzedniego. Następnie zakłada, że żądania z poprzedniego okna rozkładały się w nim równomiernie, i liczy tylko tę część, która wciąż nakłada się na ostatnie 60 sekund:
+
+![Wzór: szacowana liczba = liczba z poprzedniego okna × (długość okna − czas, który upłynął w bieżącym oknie) / długość okna + liczba z bieżącego okna.](https://cdn.hashnode.com/uploads/covers/5e67b2064d4d590c43258f2f/54fb6f8a-9cbc-4dda-8de5-4a6c6b146973.png)
+
+Słownie: szacowana liczba żądań to liczba z poprzedniego okna pomnożona przez tę część poprzedniego okna, która wciąż nakłada się na ostatnie 60 sekund, plus liczba z bieżącego okna. Ta część to długość okna minus czas, który już upłynął w bieżącym oknie, podzielona przez długość okna. W postaci kodu:
+
+```javascript
+estimated = previous * ((windowMs - elapsed) / windowMs) + current;
 ```
 
-Oba okna osobno są w porządku (100 ≤ 100), ale w przedziale dwóch sekund serwer dostał 200 żądań. Jeśli limit chronił bazę danych przed przeciążeniem, to właśnie przestał. Kolejne algorytmy rozwiązują ten problem na różne sposoby.
+Przykład. Limit wynosi 100 na minutę. W poprzedniej minucie przyszło 80 żądań. Jesteś 15 sekund w bieżącą minutę, a do tej pory przyszło w niej 30 żądań.
 
-> [!warning] Efekt stada
-> Przy stałych oknach wielu klientów „czeka na pełną minutę” i rusza jednocześnie, gdy licznik się wyzeruje. Daje to regularne szczyty ruchu na początku każdego okna. Pomaga losowe przesunięcie początku okna dla każdego klucza (np. hash klucza modulo długość okna).
+Okno przesuwne obejmuje ostatnie 45 sekund poprzedniej minuty, czyli 75% z niej. Szacunek wynosi więc 80 × 0,75 + 30 = 90. To mniej niż 100, więc żądanie zostaje przepuszczone.
 
-## 2. Sliding window (przesuwne okno)
+```javascript
+class SlidingWindowCounter {
+  constructor(limit, windowMs) {
+    this.limit = limit;
+    this.windowMs = windowMs;
+    this.state = new Map(); // klucz -> { window, current, previous }
+  }
 
-Zamiast pytać „ile żądań było *w tej minucie zegarowej*?”, pytamy „ile żądań było *w ostatnich 60 sekundach*?”. Okno przesuwa się razem z czasem, więc nie ma skokowego zerowania. Są dwie popularne odmiany.
+  allow(key) {
+    const now = Date.now();
+    const window = Math.floor(now / this.windowMs);
+    let s = this.state.get(key);
 
-### Sliding window log (dziennik żądań)
+    if (!s) {
+      s = { window, current: 0, previous: 0 };
+      this.state.set(key, s);
+    }
 
-Dla każdego klucza zapisujemy znacznik czasu każdego przepuszczonego żądania. Przy nowym żądaniu usuwamy wpisy starsze niż okno i sprawdzamy, ile zostało.
+    if (s.window !== window) {
+      // Przejście do nowego okna. Jeśli minęło więcej niż jedno okno, stara liczba jest nieaktualna.
+      s.previous = window === s.window + 1 ? s.current : 0;
+      s.current = 0;
+      s.window = window;
+    }
 
-```python
-import time
-from collections import deque
+    const elapsed = now - window * this.windowMs;
+    const weight = (this.windowMs - elapsed) / this.windowMs;
+    const estimated = s.previous * weight + s.current;
 
+    if (estimated < this.limit) {
+      s.current++;
+      return true;
+    }
 
-class SlidingWindowLog:
-    def __init__(self, limit: int, window: float):
-        self.limit = limit
-        self.window = window
-        self.logs = {}                # key -> deque znaczników czasu
-
-    def allow(self, key, now=None) -> bool:
-        now = time.monotonic() if now is None else now
-        log = self.logs.setdefault(key, deque())
-        while log and log[0] <= now - self.window:
-            log.popleft()             # wpis wypadł z okna
-        if len(log) >= self.limit:
-            return False
-        log.append(now)
-        return True
+    return false;
+  }
+}
 ```
 
-**Zalety:** wynik jest dokładny, bez żadnego przybliżenia. W każdym przedziale o długości okna przejdzie najwyżej `limit` żądań.
+To przybliżenie, bo prawdziwy ruch nie rozkłada się równomiernie. Mimo to niemal całkowicie zamyka lukę na granicy okien, zużywając równie mało pamięci co stałe okno. Właśnie ten kompromis sprawia, że jest to popularny wybór przy rate limitingu API na dużą skalę.
 
-**Wady:** pamięć rośnie z limitem. Przy limicie 10 000 żądań na godzinę każdy aktywny klient to do 10 000 znaczników czasu. W Redisie realizuje się to posortowanym zbiorem (`ZADD`, `ZREMRANGEBYSCORE`, `ZCARD`) i przy milionach kluczy robi się drogo.
+## 3. Token bucket
 
-> [!note] Czy liczyć odrzucone żądania?
-> W wersji powyżej odrzucone żądania nie trafiają do dziennika. Niektóre implementacje zapisują *wszystkie* próby. Wtedy klient, który nie przestaje wysyłać żądań, sam przedłuża sobie blokadę. Bywa to celowe (np. przy logowaniu), ale łatwo tym zaskoczyć uczciwych klientów.
+Wszystkie algorytmy oparte na oknach liczą żądania. Token bucket podchodzi do problemu inaczej: przydziela każdemu klientowi budżet, który z czasem się odnawia.
 
-### Sliding window counter (licznik przesuwnego okna)
+![2f2ebd1f-40b5-427f-a62c-8c8fefe5d6ac](https://cdn.hashnode.com/uploads/covers/5e67b2064d4d590c43258f2f/2f2ebd1f-40b5-427f-a62c-8c8fefe5d6ac.png)
 
-Kompromis między dwoma poprzednimi algorytmami. Trzymamy tylko dwa liczniki stałych okien, bieżącego i poprzedniego, a liczbę żądań w przesuwnym oknie **szacujemy**. Zakładamy przy tym, że żądania z poprzedniego okna były rozłożone równomiernie.
+Wyobraź sobie wiadro, w którym znajdują się żetony (tokeny):
 
-```text
-              poprzednie okno         bieżące okno
-          ├────────────────────────┼────────────────────────┤
-                    │◄──────── przesuwne okno (60 s) ───────►│
-                    └ 70% poprzedniego ┘└ 30% bieżącego ┘
-                                                    teraz ▲
+- Wiadro ma maksymalną **pojemność**, np. 10 żetonów.
+- Żetony skapują do niego w stałym **tempie uzupełniania**, np. 1 żeton na sekundę.
+- Każde żądanie, żeby zostać obsłużone, musi wyjąć z wiadra jeden żeton.
+- Jeśli wiadro jest puste, żądanie zostaje odrzucone.
+- Jeśli wiadro jest już pełne, nowe żetony się przelewają i przepadają.
 
-szacunek = poprzedni × 0,70 + bieżący
-```
+Te dwie liczby sterują dwiema różnymi rzeczami i to właśnie czyni ten algorytm użytecznym:
 
-Przykład: limit 100/min, w poprzedniej minucie było 80 żądań, w bieżącej 30. Minęło 18 s bieżącej minuty, więc przesuwne okno obejmuje jeszcze 42 s (70%) poprzedniej. Szacunek: `80 × 0,7 + 30 = 86`, czyli mieścimy się w limicie.
+- Tempo uzupełniania wyznacza długoterminową średnią. Przy 1 żetonie na sekundę klient nie utrzyma więcej niż 60 żądań na minutę, cokolwiek by robił.
+- Pojemność wyznacza maksymalną serię. Klient, który przez jakiś czas był bezczynny, ma pełne wiadro 10 żetonów, więc może natychmiast wysłać 10 żądań. Potem jest już ograniczony tempem uzupełniania.
 
-```python
-import time
+Odpowiada to temu, jak zachowują się prawdziwi klienci. Użytkownik otwiera aplikację, ta wysyła serię wywołań, żeby załadować stronę, po czym się wycisza. Token bucket przepuszcza taką serię, a jednocześnie ogranicza długotrwałe nadużycia.
 
-
-class SlidingWindowCounter:
-    def __init__(self, limit: int, window: float):
-        self.limit = limit
-        self.window = window
-        self.state = {}               # key -> [numer_okna, bieżący, poprzedni]
-
-    def allow(self, key, now=None) -> bool:
-        now = time.monotonic() if now is None else now
-        window_id = int(now // self.window)
-        wid, current, previous = self.state.get(key, (window_id, 0, 0))
-        if window_id == wid + 1:      # weszliśmy w następne okno
-            previous, current = current, 0
-        elif window_id > wid + 1:     # była dłuższa przerwa
-            previous, current = 0, 0
-        elapsed = (now % self.window) / self.window
-        estimate = previous * (1 - elapsed) + current
-        if estimate >= self.limit:
-            self.state[key] = [window_id, current, previous]
-            return False
-        self.state[key] = [window_id, current + 1, previous]
-        return True
-```
-
-**Zalety:** dwie liczby na klucz, a efekt granicy okien prawie znika. Cloudflare opisywał, że na ich ruchu to przybliżenie myliło się w znikomym ułamku przypadków.
-
-**Wady:** to szacunek. Jeśli cały ruch poprzedniego okna przyszedł w jego ostatniej sekundzie, licznik zaniży wynik. W praktyce zwykle nie ma to znaczenia.
-
-## 3. Token bucket (wiadro z żetonami)
-
-Każdy klucz ma wiadro o pojemności `capacity` żetonów. Żetony dosypują się w stałym tempie, np. 10 na sekundę, ale wiadro nie może się przepełnić. Każde żądanie zabiera żeton. Gdy wiadro jest puste, żądanie zostaje odrzucone.
-
-Dwa parametry mają tu osobne znaczenie:
-
-| Parametr | Co określa | Przykład |
-|---|---|---|
-| `rate` (tempo uzupełniania) | średnią przepustowość w długim okresie | 10 żądań/s |
-| `capacity` (pojemność) | największy dopuszczalny skok ruchu (*burst*) | 50 żądań naraz |
-
-To główna zaleta token bucket: **pozwala na krótkie skoki**, a mimo to pilnuje średniej. Pasuje to do prawdziwych klientów. Aplikacja mobilna po otwarciu wysyła 15 żądań naraz, a potem przez minutę milczy. Przy fixed window lub sliding window z limitem 10/s część tych żądań zostałaby odrzucona.
+Możesz zajrzeć do tego [interaktywnego wizualizatora token bucket](https://scaleengineer.com/algorithms/token-bucket), który pomoże dokładnie zrozumieć jego działanie.
 
 ### Implementacja bez timera
 
-Naiwna implementacja uruchamia timer, który co sekundę dosypuje żetony do każdego wiadra. Przy milionie kluczy to milion zbędnych operacji na sekundę, w większości dla klientów, którzy już nic nie wysyłają.
+Mogłoby się wydawać, że potrzebny jest timer w tle, który co sekundę dodaje żeton. Wcale nie. Wystarczy przechowywać liczbę żetonów i czas ostatniej aktualizacji. Gdy przychodzi żądanie, obliczasz, ile żetonów *skapnęłoby* od tamtej chwili, dodajesz je (nie przekraczając pojemności) i dopiero wtedy sprawdzasz.
 
-Lepiej liczyć leniwie. Zapamiętujemy liczbę żetonów i czas ostatniej aktualizacji. Przy każdym żądaniu dosypujemy żetony za czas, który upłynął od tamtej chwili:
+```javascript
+class TokenBucket {
+  constructor(capacity, refillPerSecond) {
+    this.capacity = capacity;
+    this.refillPerMs = refillPerSecond / 1000;
+    this.buckets = new Map(); // klucz -> { tokens, lastRefill }
+  }
 
-```python
-import time
+  allow(key) {
+    const now = Date.now();
+    const bucket = this.buckets.get(key) ?? {
+      tokens: this.capacity, // nowi klienci zaczynają z pełnym wiadrem
+      lastRefill: now,
+    };
 
+    // Dodajemy żetony, które skapnęły od ostatniego żądania
+    const elapsed = now - bucket.lastRefill;
+    bucket.tokens = Math.min(
+      this.capacity,
+      bucket.tokens + elapsed * this.refillPerMs
+    );
+    bucket.lastRefill = now;
+    this.buckets.set(key, bucket);
 
-class TokenBucket:
-    def __init__(self, capacity: float, rate: float):
-        self.capacity = capacity      # maksymalna liczba żetonów
-        self.rate = rate              # żetony na sekundę
-        self.buckets = {}             # key -> (żetony, czas_aktualizacji)
+    if (bucket.tokens >= 1) {
+      bucket.tokens -= 1;
+      return true;
+    }
 
-    def allow(self, key, now=None, cost: float = 1) -> bool:
-        now = time.monotonic() if now is None else now
-        tokens, updated = self.buckets.get(key, (self.capacity, now))
-        tokens = min(self.capacity, tokens + (now - updated) * self.rate)
-        if tokens < cost:
-            self.buckets[key] = (tokens, now)
-            return False
-        self.buckets[key] = (tokens - cost, now)
-        return True
+    return false;
+  }
+}
 
-    def retry_after(self, key, now=None, cost: float = 1) -> float:
-        """Ile sekund trzeba poczekać, aż będzie `cost` żetonów."""
-        now = time.monotonic() if now is None else now
-        tokens, updated = self.buckets.get(key, (self.capacity, now))
-        tokens = min(self.capacity, tokens + (now - updated) * self.rate)
-        return max(0.0, (cost - tokens) / self.rate)
+const limiter = new TokenBucket(10, 1); // serie do 10, potem 1 żądanie/sekundę
 ```
 
-Nowy klient zaczyna z pełnym wiadrem. Stan to dwie liczby, a obliczenia to kilka działań arytmetycznych, niezależnie od limitu.
+Ta sztuczka z „leniwym uzupełnianiem” (lazy refill) sprawia, że token bucket jest praktyczny. Każdy klucz potrzebuje tylko dwóch liczb, a każde żądanie to odrobina arytmetyki. Nie ma timera ani przechowywania danych dla każdego żądania.
+
+Żetony mogą być też ułamkowe. Jeśli przy tempie 1 żetonu na sekundę minęło 500 ms, wiadro zyskuje 0,5 żetonu. Dlatego warunek brzmi `tokens >= 1`, a nie `tokens > 0`.
 
 ### Warianty
 
-- **Koszt żądania (`cost`).** Nie każde żądanie jest równie drogie. Wyszukiwanie pełnotekstowe może kosztować 5 żetonów, odczyt jednego rekordu 1. Tak liczą np. limity GraphQL, gdzie koszt zależy od złożoności zapytania.
-- **Wyliczanie `Retry-After`.** Z liczby brakujących żetonów i tempa uzupełniania wiadomo dokładnie, kiedy klient może spróbować ponownie (metoda `retry_after` powyżej).
-- **Pusty start.** Dla nowych kluczy wiadro może zaczynać puste lub częściowo napełnione, jeśli nie chcesz, by ktoś tworzący konta masowo dostawał pełny burst na każde z nich.
-- **Dwa wiadra naraz.** Np. 10/s *oraz* 1000/h. Żądanie przechodzi tylko wtedy, gdy oba wiadra mają żeton. Uwaga: przy dwóch wiadrach nie zabieraj żetonu z pierwszego, jeśli drugie odmówi.
+Przyjemną cechą token bucket jest to, że żądanie nie musi kosztować dokładnie jednego żetonu. Kosztowny endpoint, np. wyszukiwanie czy eksport pliku, może kosztować 5 żetonów, a tani — 1. Pozwala to chronić system na podstawie rzeczywistego obciążenia, a nie samej liczby żądań.
 
-Token bucket stosują AWS API Gateway, Stripe i wiele innych dużych API. Ten sam mechanizm kształtuje ruch w routerach i w `tc` w Linuksie.
+Token bucket to jeden z najczęściej stosowanych algorytmów rate limitingu. Wiele chmurowych bramek API opisuje swoje ustawienia throttlingu jako tempo w stanie ustalonym plus limit serii — a to dokładnie tempo uzupełniania i pojemność.
 
-## 4. Leaky bucket (cieknące wiadro)
+## 4. Leaky bucket
 
-Obraz jest odwrotny niż w token bucket. Żądania wlewają się do wiadra, a wiadro **cieknie w stałym tempie** przez otwór w dnie. Jeśli żądania napływają szybciej, niż wiadro cieknie, poziom rośnie. Gdy wiadro się przepełni, kolejne żądania są odrzucane.
+Leaky bucket brzmi jak bliźniak token bucket i w jednej ze swoich postaci rzeczywiście prawie nim jest. Zwykle jednak służy innemu celowi: sprawia, że ruch wypływa w stałym tempie.
 
-Leaky bucket wygładza ruch: na wyjściu tempo jest równe niezależnie od tego, jak nierówno żądania przychodzą. Ten algorytm stosuje się na dwa sposoby i łatwo je pomylić.
+![4273a074-1b32-45d6-8c03-0952d24179b1](https://cdn.hashnode.com/uploads/covers/5e67b2064d4d590c43258f2f/4273a074-1b32-45d6-8c03-0952d24179b1.png)
 
-### Dwa zastosowania leaky bucket
+Wyobraź sobie wiadro z małą dziurką w dnie:
+
+- Każde przychodzące żądanie wlewa do wiadra trochę wody.
+- Woda wycieka przez dziurkę w stałym tempie.
+- Jeśli żądanie spowodowałoby przelanie się wiadra, zostaje odrzucone.
+
+Bez względu na to, jak nierówno woda się wlewa, zawsze wycieka w tym samym, stałym tempie. To kluczowa idea: leaky bucket **wygładza** ruch, podczas gdy token bucket **dopuszcza** serie.
+
+### Dwa sposoby użycia leaky bucket
+
+Leaky bucket występuje w dwóch postaciach i warto nauczyć się je rozróżniać.
 
 #### 1. Jako kolejka
 
-Wiadro to prawdziwa kolejka o ograniczonej długości. Żądania czekają w niej, a osobny proces wyjmuje je w stałym tempie, np. jedno co 100 ms. Gdy kolejka jest pełna, nowe żądania są odrzucane.
+Przychodzące żądania czekają w kolejce o stałym rozmiarze, a worker przetwarza je w stałym tempie, np. jedno co 100 ms. Jeśli kolejka jest pełna, nowe żądania są odrzucane.
 
-```python
-import asyncio
+Tutaj wiadro jest dosłownie kolejką, a ruch wyjściowy jest idealnie równy. Przydaje się to, gdy to, co stoi za limiterem, radzi sobie tylko ze stałym tempem — np. zewnętrzne API ze ścisłym limitem albo powolna usługa niżej w łańcuchu.
 
+Przykład. Wywołujesz API płatności, które pozwala na najwyżej 10 żądań na sekundę, a Twoja aplikacja czasem generuje serie 80 wywołań naraz. Możesz postawić przed nim kolejkę leaky bucket, która wypuszcza jedno żądanie co 100 ms i mieści najwyżej 50 oczekujących żądań:
 
-class LeakyBucketQueue:
-    def __init__(self, capacity: int, rate: float, handler):
-        self.queue = asyncio.Queue(maxsize=capacity)
-        self.interval = 1 / rate      # odstęp między wyjściami
-        self.handler = handler        # coroutine obsługująca żądanie
+```javascript
+class LeakyBucketQueue {
+  constructor(capacity, leakIntervalMs, handler) {
+    this.capacity = capacity;
+    this.handler = handler;
+    this.queue = [];
 
-    def submit(self, request) -> bool:
-        try:
-            self.queue.put_nowait(request)
-            return True
-        except asyncio.QueueFull:
-            return False              # wiadro przepełnione
+    // „Wyciek”: wypuszczamy jedno żądanie w stałym tempie
+    this.timer = setInterval(() => this.leak(), leakIntervalMs);
+  }
 
-    async def run(self):
-        while True:
-            request = await self.queue.get()
-            asyncio.create_task(self.handler(request))
-            await asyncio.sleep(self.interval)
+  submit(request) {
+    if (this.queue.length >= this.capacity) {
+      return false; // Wiadro jest pełne: odrzucamy
+    }
+    this.queue.push(request);
+    return true;
+  }
+
+  leak() {
+    const next = this.queue.shift();
+    if (next) {
+      this.handler(next);
+    }
+  }
+
+  stop() {
+    clearInterval(this.timer);
+  }
+}
+
+const sendToPaymentsApi = (req) => console.log(`${Date.now()} sent request ${req.id}`);
+const bucket = new LeakyBucketQueue(50, 100, sendToPaymentsApi);
+
+// Seria 80 żądań przychodzi naraz
+for (let id = 1; id <= 80; id++) {
+  if (!bucket.submit({ id })) {
+    console.log(`rejected request ${id}`);
+  }
+}
 ```
 
-To dobry wybór, gdy **to ty jesteś klientem** cudzego API o sztywnym limicie, np. 10 wiadomości na sekundę w API komunikatora. Kolejka sama rozłoży wysyłkę w czasie. Ceną jest opóźnienie: żądanie na końcu pełnej kolejki czeka `capacity / rate` sekund.
+Po uruchomieniu żądania od 51 do 80 są od razu odrzucane, bo kolejka mieści tylko 50. Żądania od 1 do 50 są następnie wysyłane co 100 ms, więc API płatności widzi równe 10 na sekundę zamiast skoku 80.
+
+Ceną jest czas oczekiwania. Żądanie nr 50 czeka w kolejce około 5 sekund (50 × 100 ms), zanim zostanie wysłane. Steruje tym pojemność: większa kolejka odrzuca mniej żądań, ale ostatnie z nich dłużej czekają.
 
 #### 2. Jako miernik
 
-Bez kolejki. Śledzimy tylko „poziom wody” w wiadrze, który z czasem spada. Żądanie podnosi poziom o 1. Jeśli wiadro by się przelało, żądanie jest odrzucane od razu, bez czekania.
+Zamiast kolejkować, śledzisz „poziom wody” dla każdego klucza i odrzucasz żądania, które spowodowałyby przelanie. Żądanie jest obsługiwane natychmiast albo wcale.
 
-```python
-import time
-
-
-class LeakyBucketMeter:
-    def __init__(self, capacity: float, rate: float):
-        self.capacity = capacity      # ile „wody” mieści wiadro
-        self.rate = rate              # ile wycieka na sekundę
-        self.levels = {}              # key -> (poziom, czas_aktualizacji)
-
-    def allow(self, key, now=None) -> bool:
-        now = time.monotonic() if now is None else now
-        level, updated = self.levels.get(key, (0.0, now))
-        level = max(0.0, level - (now - updated) * self.rate)
-        if level + 1 > self.capacity:
-            self.levels[key] = (level, now)
-            return False
-        self.levels[key] = (level + 1, now)
-        return True
-```
-
-Porównaj ten kod z `TokenBucket`: to ten sam algorytm w lustrzanym odbiciu. Wolne miejsce w wiadrze to dokładnie liczba żetonów w token bucket. Leaky bucket jako miernik i token bucket z tymi samymi parametrami podejmują identyczne decyzje. Wariant tego pomysłu z jednym znacznikiem czasu zamiast poziomu to **GCRA** (Generic Cell Rate Algorithm), którego używa np. biblioteka `redis-cell`.
-
-> [!tip] Jak to zapamiętać
-> Kolejka *opóźnia* nadmiar, miernik i token bucket go *odrzucają*. Przy publicznym API zwykle lepiej szybko odrzucić z `429`, niż trzymać otwarte połączenie w kolejce.
-
-## Który algorytm wybrać
-
-| Algorytm | Pamięć na klucz | Dokładność | Bursty | Typowe zastosowanie |
-|---|---|---|---|---|
-| Fixed window | 1 licznik | słaba na granicach okien | do 2× limitu na styku okien | proste limity, kwoty dzienne/miesięczne |
-| Sliding window log | do `limit` znaczników | dokładna | brak | niskie limity, gdzie liczy się precyzja (logowanie, SMS) |
-| Sliding window counter | 2 liczniki | bardzo dobra (szacunek) | ograniczone | ogólne limity API |
-| Token bucket | 2 liczby | dokładna | tak, kontrolowane przez `capacity` | publiczne API, klienci z naturalnymi skokami ruchu |
-| Leaky bucket (kolejka) | kolejka | dokładna | wygładzane, nie odrzucane | wysyłka do zewnętrznego API o sztywnym limicie |
-| Leaky bucket (miernik) | 2 liczby | dokładna | jak token bucket | to samo co token bucket |
-
-Praktyczne wskazówki:
-
-- **Nie wiesz, co wybrać?** Token bucket. Jest tani, dokładny i przyjazny dla prawdziwych klientów.
-- **Kwoty w długich okresach** (np. 10 000 żądań miesięcznie w planie) rozlicza się zwykle stałym oknem kalendarzowym, bo tak rozumie to klient i tak wygląda faktura.
-- **Niskie limity bezpieczeństwa** (5 prób logowania na 15 minut) liczy się dziennikiem. Wpisów jest mało, a dokładność ma znaczenie.
-- **Wychodzące żądania do cudzego API** najlepiej przepuszczać przez kolejkę (leaky bucket jako kolejka).
-- Algorytmy można łączyć, np. token bucket 20/s z burstem 100 *oraz* stałe okno 50 000 dziennie.
-
-## Rate limiting na produkcji
-
-Klasy powyżej trzymają stan w pamięci jednego procesu. Wystarczy to dla skryptu albo pojedynczej instancji, ale nie dla typowego wdrożenia.
-
-### Wiele serwerów potrzebuje wspólnego stanu
-
-Za load balancerem działają np. cztery instancje aplikacji, a każda ma własny słownik `buckets`. Klient z limitem 100/min może wtedy dostać do 400/min, bo każda instancja liczy osobno. Do tego stan znika przy każdym restarcie.
-
-Typowe rozwiązanie to **Redis** jako wspólny magazyn liczników. Trzeba przy tym uważać na **wyścigi**. Sekwencja „odczytaj stan → policz → zapisz” wykonana z dwóch serwerów jednocześnie przepuści oba żądania, choć został jeden żeton. Operacja musi być atomowa.
-
-**Fixed window w Redisie.** `INCR` jest atomowy. Czas wygaśnięcia ustawia się przy pierwszym żądaniu w oknie:
-
-```text
-INCR   rl:user42:29384750        → 1
-EXPIRE rl:user42:29384750 60     (tylko gdy INCR zwrócił 1)
-```
-
-Jeśli proces padnie między `INCR` a `EXPIRE`, klucz zostanie bez wygaśnięcia na zawsze. Dlatego obie komendy łączy się w transakcję `MULTI`/`EXEC`, `SET ... NX EX` przed `INCR` albo skrypt Lua.
-
-**Token bucket w Redisie.** Redis wykonuje skrypt Lua atomowo, więc cała logika „dosyp, sprawdź, zabierz” dzieje się w jednym kroku:
-
-```lua
--- KEYS[1] = klucz wiadra, ARGV = pojemność, tempo (żetony/s), koszt
-local capacity = tonumber(ARGV[1])
-local rate     = tonumber(ARGV[2])
-local cost     = tonumber(ARGV[3])
-
-local t   = redis.call('TIME')                -- zegar Redisa, wspólny dla wszystkich
-local now = tonumber(t[1]) + tonumber(t[2]) / 1e6
-
-local state  = redis.call('HMGET', KEYS[1], 'tokens', 'ts')
-local tokens = tonumber(state[1]) or capacity
-local ts     = tonumber(state[2]) or now
-
-tokens = math.min(capacity, tokens + (now - ts) * rate)
-local allowed = 0
-if tokens >= cost then
-  tokens  = tokens - cost
-  allowed = 1
-end
-
-redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', now)
-redis.call('EXPIRE', KEYS[1], math.ceil(capacity / rate) + 1)
-return {allowed, tostring(tokens)}            -- tostring, bo Redis obcina liczby do int
-```
-
-Wywołanie z Pythona (`pip install redis`):
-
-```python
-import redis
-
-r = redis.Redis()
-token_bucket = r.register_script(open("token_bucket.lua").read())
-
-allowed, tokens = token_bucket(keys=["rl:user42"], args=[50, 10, 1])
-if not allowed:
-    ...  # odpowiedz 429
-```
-
-Dwie rzeczy w tym skrypcie są celowe:
-
-- **Czas pochodzi z Redisa (`TIME`), a nie z serwerów aplikacji.** Zegary na różnych maszynach zawsze trochę się rozjeżdżają. Gdyby każdy serwer podawał swój czas, wiadro mogłoby „cofać się w czasie” i dostawać ujemne przyrosty.
-- **`EXPIRE` sprząta po nieaktywnych klientach.** Po `capacity / rate` sekundach wiadro i tak byłoby pełne, więc klucz można usunąć. Brak klucza oznacza pełne wiadro.
-
-> [!warning] Redis jako pojedynczy punkt awarii
-> Rate limiter sprawdzany przy każdym żądaniu dokłada opóźnienie (zwykle poniżej milisekundy w tej samej sieci) i nową zależność. Z góry zdecyduj, co robi aplikacja, gdy Redis nie odpowiada:
-> - **fail open:** przepuszczaj wszystko. Usługa działa, ale chwilowo bez limitów. Typowe dla limitów „dla wygody”.
-> - **fail closed:** odrzucaj wszystko. Bezpieczniej dla logowania czy drogich operacji, ale awaria Redisa staje się awarią całego API.
->
-> Częsty kompromis: przy braku Redisa przełącz się na lokalny limiter w pamięci z limitem podzielonym przez liczbę instancji.
-
-### Powiedz klientom, gdzie stoją
-
-Dobrze zaprojektowany limit jest przewidywalny dla klienta. Odpowiedź po przekroczeniu limitu:
-
-```http
-HTTP/1.1 429 Too Many Requests
-Content-Type: application/json
-Retry-After: 12
-RateLimit-Limit: 100
-RateLimit-Remaining: 0
-RateLimit-Reset: 12
-
-{"error": "rate_limited", "message": "Limit 100 żądań na minutę. Spróbuj ponownie za 12 s."}
-```
-
-| Nagłówek | Znaczenie |
-|---|---|
-| `Retry-After` | Standard HTTP (RFC 9110): ile sekund odczekać, ewentualnie data. Najważniejszy, rozumieją go biblioteki klienckie. |
-| `RateLimit-Limit` | Limit w bieżącym oknie. |
-| `RateLimit-Remaining` | Ile żądań jeszcze zostało. |
-| `RateLimit-Reset` | Za ile sekund limit się odnowi. |
-
-Nagłówki `RateLimit-*` warto wysyłać przy **każdej** odpowiedzi, nie tylko przy `429`. Dobrze napisany klient zwolni wtedy, zanim w ogóle trafi na limit. Wiele API (GitHub, Twitter/X) używa starszej wersji z prefiksem `X-RateLimit-*`. W IETF trwają prace nad standardem tych nagłówków, a ich format zmieniał się między wersjami szkicu. Najnowsze wersje mają pola `RateLimit` i `RateLimit-Policy`.
-
-> [!note] Drugą stroną jest klient
-> Gdy piszesz klienta cudzego API, respektuj `Retry-After`. Gdy go brak, ponawiaj z wykładniczym odstępem i losowym rozrzutem (*exponential backoff with jitter*). Bez rozrzutu wszyscy odrzuceni klienci wrócą w tej samej chwili.
-
-### Inne decyzje do podjęcia
-
-- **Klucz limitu.** Sam adres IP zawodzi przy NAT-cie (cała firma lub sieć komórkowa za jednym adresem) i za proxy, gdzie prawdziwy adres siedzi w `X-Forwarded-For`. Ufaj temu nagłówkowi tylko wtedy, gdy ustawia go Twój własny load balancer. Dla zalogowanych użytkowników lepsze jest ID konta lub klucz API.
-- **Limity per endpoint.** `GET /products` i `POST /login` nie powinny mieć tego samego limitu. Logowanie i reset hasła wymagają ostrych limitów, także per konto, a nie tylko per IP.
-- **Poziomy klientów.** Plan darmowy, płatny i partnerski mają różne limity. Trzymaj je w konfiguracji, nie w kodzie.
-- **Warstwa.** Limit na brzegu (CDN, API gateway, reverse proxy) chroni przed zalewem ruchu, zanim dotrze do aplikacji. Limit w aplikacji zna użytkownika, plan i koszt operacji. Często stosuje się oba.
-- **Gotowe narzędzia zamiast własnego kodu.** nginx ma wbudowany leaky bucket:
-
-  ```nginx
-  limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;
-
-  server {
-      location /api/ {
-          limit_req zone=api burst=20 nodelay;
-          limit_req_status 429;
-      }
+```javascript
+class LeakyBucket {
+  constructor(capacity, leakPerSecond) {
+    this.capacity = capacity;
+    this.leakPerMs = leakPerSecond / 1000;
+    this.buckets = new Map(); // klucz -> { level, lastLeak }
   }
-  ```
 
-  Podobne mechanizmy mają Envoy, Traefik, Kong i Cloudflare. W Pythonie popularne są `limits` i `slowapi` (FastAPI), w Node.js `express-rate-limit`.
-- **Monitoring.** Loguj odrzucenia z kluczem i endpointem. Nagły wzrost liczby `429` może oznaczać atak, ale też błąd we własnej aplikacji mobilnej albo za niski limit po udanym starcie produktu.
-- **Testy.** Wstrzykiwany czas (parametr `now` w przykładach) pozwala testować limity bez `sleep`. Test „201. żądanie w oknie zostaje odrzucone” trwa wtedy milisekundy.
+  allow(key) {
+    const now = Date.now();
+    const bucket = this.buckets.get(key) ?? { level: 0, lastLeak: now };
+
+    // Odejmujemy wodę, która wyciekła od ostatniego żądania
+    const elapsed = now - bucket.lastLeak;
+    bucket.level = Math.max(0, bucket.level - elapsed * this.leakPerMs);
+    bucket.lastLeak = now;
+    this.buckets.set(key, bucket);
+
+    if (bucket.level + 1 <= this.capacity) {
+      bucket.level += 1;
+      return true;
+    }
+
+    return false;
+  }
+}
+```
+
+Jeśli porównasz ten kod z kodem token bucket, zauważysz, że to ta sama logika odwrócona do góry nogami.
+
+Token bucket zaczyna pełny i opróżnia się w miarę napływu żądań. Leaky bucket w roli miernika zaczyna pusty i napełnia się w miarę napływu żądań. Miernik leaky bucket o pojemności 10 i tempie wycieku 1 na sekundę przepuszcza i odrzuca dokładnie te same żądania co token bucket o pojemności 10 i tempie uzupełniania 1 na sekundę.
+
+Prawdziwa różnica między nimi polega więc na tym, *co robisz z żądaniami*. Jeśli je kolejkujesz i wypuszczasz w stałym tempie, kształtujesz ruch za pomocą leaky bucket. Jeśli przepuszczasz dozwolone żądania od razu, używasz token bucket.
+
+## Który algorytm wybrać?
+
+Porównanie algorytmów obok siebie:
+
+| Algorytm | Pamięć na klucz | Dokładność | Jak traktuje serie | Do czego się nadaje |
+|---|---|---|---|---|
+| Fixed window | 2 liczby | Niska: na granicy okien do 2× limitu | Dopuszcza je, łącznie z luką na granicy | Narzędzia wewnętrzne, przybliżone limity, szybkie prototypy |
+| Sliding window log | Jeden znacznik czasu na żądanie | Dokładna | Nigdy nie przekracza limitu w żadnym oknie | Niskie limity, gdzie liczy się precyzja, np. próby logowania |
+| Sliding window counter | 3 liczby | Dobre przybliżenie | W większości blokuje lukę na granicy | Publiczne API na dużą skalę |
+| Token bucket | 2 liczby | Dokładna w ramach swojego modelu | Dopuszcza serie do wysokości pojemności | API dla użytkowników z klientami wysyłającymi serie |
+| Leaky bucket (kolejka) | Kolejka żądań | Dokładne tempo wyjściowe | Wygładza je w równy strumień | Ochrona usługi niżej w łańcuchu, która wymaga stałego tempa |
+
+Jeśli potrzebujesz po prostu domyślnego wyboru, oto rozsądna reguła kciuka:
+
+- Budujesz typowe API? Zacznij od token bucket. Jest tani, łagodnie radzi sobie z rzeczywistym ruchem przychodzącym seriami, a jego dwa parametry łatwo wytłumaczyć użytkownikom.
+- Potrzebujesz twardej gwarancji „nie więcej niż N w dowolnym kroczącym oknie”? Użyj sliding window counter albo wersji z logiem, jeśli limit jest niewielki.
+- Wywołujesz coś, co przyjmuje tylko stałe tempo? Postaw przed tym kolejkę leaky bucket.
+- Potrzebujesz czegoś działającego w dziesięć minut? Stałe okno wystarczy, o ile akceptujesz przypadek brzegowy.
+
+## Wdrożenie produkcyjne
+
+Kod w tym artykule przechowuje stan w javascriptowej `Map`, co świetnie sprawdza się do nauki. W prawdziwym wdrożeniu pojawia się kilka dodatkowych kwestii.
+
+### Wiele serwerów wymaga współdzielonego stanu
+
+Jeśli Twoje API działa na czterech serwerach za load balancerem, każdy z nich ma własną `Map`. Klient z limitem 100 żądań na minutę mógłby dostać po 100 na każdym serwerze, czyli łącznie 400.
+
+Typowym rozwiązaniem jest trzymanie liczników we współdzielonym, szybkim magazynie, takim jak Redis. Stałe okno to tylko kilka poleceń:
+
+```javascript
+async function allowFixedWindow(redis, key, limit, windowSeconds) {
+  const window = Math.floor(Date.now() / 1000 / windowSeconds);
+  const redisKey = `ratelimit:${key}:${window}`;
+
+  const count = await redis.incr(redisKey);
+  if (count === 1) {
+    // Pierwsze żądanie w tym oknie: niech klucz sam się wyczyści
+    await redis.expire(redisKey, windowSeconds);
+  }
+
+  return count <= limit;
+}
+```
+
+`INCR` w Redisie jest atomowe, więc dwa serwery zwiększające licznik w tej samej chwili nie zgubią żadnego zliczenia.
+
+Algorytmy, które odczytują wartość, wykonują obliczenia i zapisują ją z powrotem (jak token bucket), wymagają większej ostrożności. Jeśli dwa serwery odczytają tę samą liczbę żetonów w tym samym momencie, oba mogą przepuścić żądanie, choć został tylko jeden żeton. Częstym rozwiązaniem jest wykonanie kroku odczyt–obliczenie–zapis jako jednego skryptu Lua wewnątrz Redisa, który wykonuje się atomowo.
+
+### Informuj klientów, na czym stoją
+
+Dobry rate limiter nie tylko odrzuca żądania. Informuje też klientów, jak blisko są limitu, żeby dobrze zachowujący się klienci mogli sami zwolnić. Wiele API dołącza do każdej odpowiedzi nagłówki takie jak te:
+
+```
+X-RateLimit-Limit: 100
+X-RateLimit-Remaining: 37
+X-RateLimit-Reset: 1764331260
+```
+
+Istnieje też szkic IETF, który standaryzuje to w postaci nagłówków `RateLimit` i `RateLimit-Policy` — warto się z nim zapoznać, jeśli projektujesz nowe API. A gdy już odrzucasz żądanie, wyślij `429` z nagłówkiem `Retry-After`.
+
+### Inne kwestie do rozstrzygnięcia
+
+- **Co jest kluczem?** Limitowanie po adresie IP jest proste, ale niesprawiedliwe dla użytkowników za wspólną siecią biurową lub komórkową. Limitowanie po kluczu API lub identyfikatorze użytkownika jest sprawiedliwsze — o ile go masz.
+- **Sprzątaj stary stan.** `Map` w pamięci rośnie w nieskończoność, jeśli nie usuwasz bezczynnych kluczy. Klucze Redisa z czasem wygaśnięcia załatwiają to za Ciebie.
+- **Fail open czy fail closed?** Jeśli instancja Redisa padnie, przepuszczasz wszystkie żądania czy je blokujesz? Większość publicznych API wybiera fail open, bo krótki czas bez limitów jest lepszy niż całkowita awaria.
+- **Być może nie musisz tego budować.** Reverse proxy i bramki API często mają wbudowany rate limiting. Na przykład moduł `limit_req` w nginx korzysta z metody leaky bucket. Sięgnij po takie rozwiązania, zanim napiszesz własne.
 
 ## Podsumowanie
 
-- **Fixed window** jest najprostszy, ale na styku okien przepuszcza do dwóch razy więcej ruchu.
-- **Sliding window log** jest dokładny, ale zużywa pamięć proporcjonalnie do limitu.
-- **Sliding window counter** to tani i w praktyce wystarczająco dokładny kompromis.
-- **Token bucket** pilnuje średniej i jednocześnie pozwala na kontrolowane skoki ruchu. To najlepszy wybór domyślny.
-- **Leaky bucket** jako kolejka wygładza ruch kosztem opóźnienia. Jako miernik jest lustrzanym odbiciem token bucket.
-- Na produkcji: wspólny stan (Redis), atomowe operacje (Lua), czas z jednego źródła, decyzja *fail open* albo *fail closed*, `429` z `Retry-After` i nagłówkami `RateLimit-*`.
+Rate limiting sprowadza się do jednej decyzji podejmowanej tysiące razy na sekundę: przepuścić czy odrzucić. Wybrany algorytm decyduje o tym, jak tę decyzję odczuwają Twoi użytkownicy.
+
+- **Fixed window** jest prosty, ale na granicy okien przepuszcza dwukrotność limitu.
+- **Sliding window** zamyka tę lukę — dokładnie za pomocą logu albo tanio za pomocą ważonego licznika.
+- **Token bucket** dopuszcza naturalne serie, ograniczając zarazem tempo długoterminowe, dlatego jest domyślnym wyborem dla większości API.
+- **Leaky bucket** wygładza ruch w równy strumień, gdy system za nim wymaga stałego tempa.
+
+Najlepszy sposób, by naprawdę zrozumieć te metody, to je wypróbować. Skopiuj jedną z powyższych klas, wywołuj `allow()` w pętli z różnymi opóźnieniami i obserwuj, które żądania zostają odrzucone.

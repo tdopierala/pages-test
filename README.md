@@ -38,8 +38,6 @@ Obsługiwane są tabele, bloki kodu z podświetlaniem składni (```` ```python `
 
 Typy calloutów: `info`, `note`, `tip`, `warning`, `example`, `danger`. Spis treści powstaje automatycznie z nagłówków `##` i `###`. Linki `[[wiki]]` z Obsidiana nie są obsługiwane: build przerwie się z błędem.
 
-Tłumaczenia cudzych tekstów publikuj tylko wtedy, gdy licencja na to pozwala (np. CC BY-SA), i podawaj źródło i licencję w treści.
-
 ## Podgląd lokalny (Git Bash)
 
 ```bash
