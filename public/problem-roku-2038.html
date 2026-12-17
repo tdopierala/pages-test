@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Problem roku 2038 – tłumaczenie z Wikipedii</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --accent: #2563eb;
+      --muted: color-mix(in srgb, CanvasText 60%, Canvas);
+      --line: color-mix(in srgb, CanvasText 15%, Canvas);
+      --panel: color-mix(in srgb, CanvasText 5%, Canvas);
+    }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: Canvas;
+      color: CanvasText;
+      line-height: 1.7;
+    }
+    header, main, footer { max-width: 46rem; margin: 0 auto; padding: 0 1.25rem; }
+    header { padding-top: 2.5rem; }
+    nav a { color: var(--accent); text-decoration: none; font-size: .9rem; }
+    h1 { font-size: 2.1rem; line-height: 1.2; margin: 1rem 0 .25rem; }
+    .sub { color: var(--muted); margin: 0 0 1.5rem; }
+    h2 { margin-top: 2.5rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+    h3 { margin-top: 1.8rem; }
+    code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: .9em; background: var(--panel); padding: .1em .35em; border-radius: 4px; }
+    li { margin: .35rem 0; }
+    .note {
+      border-left: 4px solid var(--accent);
+      background: var(--panel);
+      padding: .8rem 1rem;
+      border-radius: 0 8px 8px 0;
+      font-size: .92rem;
+    }
+    .demo {
+      margin: 2rem 0;
+      padding: 1.25rem;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--panel);
+    }
+    .demo h2 { margin-top: 0; border: 0; font-size: 1.15rem; }
+    .demo .label { color: var(--muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; }
+    .demo .val { font-family: ui-monospace, Consolas, monospace; font-size: 1.05rem; word-break: break-all; margin-bottom: .8rem; }
+    .bits span { display: inline-block; width: .75em; text-align: center; }
+    .bits .sign { color: #dc2626; font-weight: 700; }
+    .bar { height: 10px; background: var(--line); border-radius: 999px; overflow: hidden; margin: .3rem 0 .8rem; }
+    .bar div { height: 100%; background: var(--accent); }
+    button { font: inherit; padding: .45rem .9rem; border-radius: 8px; border: 1px solid var(--line); background: Canvas; color: CanvasText; cursor: pointer; }
+    footer { margin-top: 3rem; padding-bottom: 3rem; border-top: 1px solid var(--line); padding-top: 1rem; font-size: .85rem; color: var(--muted); }
+    footer a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <nav><a href="./">← Strona główna</a></nav>
+    <h1>Problem roku 2038</h1>
+    <p class="sub">Tłumaczenie artykułu „Year 2038 problem” z angielskiej Wikipedii. Źródło i licencja są podane na dole strony.</p>
+  </header>
+
+  <main>
+    <p><strong>Problem roku 2038</strong> (znany też jako Y2038, Y2K38 albo „Epochalypse”) to problem z odmierzaniem czasu w komputerach. Przez niego niektóre systemy nie będą w stanie zapisać czasu późniejszego niż 03:14:07 UTC 19 stycznia 2038 roku.</p>
+
+    <p>Problem dotyczy systemów, które mierzą czas uniksowy, czyli liczbę sekund od epoki Uniksa (00:00:00 UTC 1 stycznia 1970), i przechowują go jako 32-bitową liczbę całkowitą ze znakiem. Gdy wartość przekroczy maksimum tego typu danych, liczba „przekręci się” do swojej wartości minimalnej, którą system odczyta jako datę z przeszłości. Problem przypomina problem roku 2000. Tamten wynikał z zapisu dziesiętnego o stałej liczbie cyfr, a problem roku 2038 wynika z zapisu dwójkowego o stałej szerokości.</p>
+
+    <p>Systemy, które wykorzystują czas w krytycznych obliczeniach, mogą ulec poważnym awariom, jeśli problem roku 2038 nie zostanie rozwiązany. Niektóre aplikacje operujące na datach z przyszłości już na ten błąd trafiły. Najbardziej narażone są systemy aktualizowane rzadko albo wcale, np. systemy starsze (legacy) i wbudowane. Nowoczesne systemy i aktualizacje oprogramowania rozwiązują problem, używając 64-bitowych liczb całkowitych ze znakiem. Takiej liczbie przepełnienie grozi dopiero po 292 miliardach lat, czyli po czasie ok. 21 razy dłuższym niż szacowany obecny wiek Wszechświata.</p>
+
+    <section class="demo" aria-live="polite">
+      <h2>Na żywo: licznik 32-bitowy</h2>
+      <p style="margin-top:0;font-size:.9rem">Ten interaktywny dodatek nie jest częścią tłumaczenia.</p>
+      <div class="label">Bieżący czas uniksowy</div>
+      <div class="val" id="now">–</div>
+      <div class="label">Ten sam czas jako 32-bitowa liczba ze znakiem (czerwony bit = znak)</div>
+      <div class="val bits" id="bits">–</div>
+      <div class="label">Zużycie dodatniego zakresu 0 … 2 147 483 647</div>
+      <div class="bar"><div id="fill" style="width:0"></div></div>
+      <div class="label">Do przepełnienia zostało</div>
+      <div class="val" id="left">–</div>
+      <button id="sim" type="button">Pokaż, co się stanie o 03:14:08 UTC 19.01.2038</button>
+      <div class="val" id="simout" style="margin-top:.8rem"></div>
+    </section>
+
+    <h2>Przyczyna</h2>
+
+    <p>Wiele systemów komputerowych mierzy datę i godzinę w czasie uniksowym, międzynarodowym standardzie cyfrowego odmierzania czasu. Czas uniksowy to liczba sekund, które upłynęły od 00:00:00 UTC 1 stycznia 1970 roku, czyli od tzw. epoki Uniksa. Sekundy przestępne są przy tym pomijane.</p>
+
+    <p>Czas uniksowy tradycyjnie zapisywano jako 32-bitową liczbę całkowitą ze znakiem. Taki typ danych składa się z 32 cyfr dwójkowych (bitów). Określenie „ze znakiem” oznacza, że liczba może być dodatnia, ujemna albo równa zeru. Zwykle przechowuje się ją w kodzie uzupełnień do dwóch. 32-bitowa liczba ze znakiem może więc przyjmować wartości od −(2<sup>31</sup>) do 2<sup>31</sup> − 1 włącznie. W efekcie, jeśli czas uniksowy jest zapisany w takiej liczbie, najpóźniejszy możliwy do zapisania moment to 2<sup>31</sup> − 1 (2 147 483 647) sekund po epoce, czyli 03:14:07 UTC 19 stycznia 2038 roku. Systemy, które spróbują zwiększyć tę wartość o kolejną sekundę, do 2<sup>31</sup> sekund po epoce (03:14:08), doznają przepełnienia liczby całkowitej. Bit znaku przypadkowo się wtedy przestawi i liczba stanie się ujemna. Wartość zmieni się na −(2<sup>31</sup>), czyli 2<sup>31</sup> sekund <em>przed</em> epoką zamiast po niej, co system odczyta jako 20:45:52 UTC 13 grudnia 1901 roku. Od tego momentu system będzie liczył dalej w górę, w stronę zera, a potem znów przez liczby dodatnie. Wiele systemów komputerowych korzysta z obliczeń na czasie w krytycznych funkcjach, więc błąd może wywołać poważne problemy.</p>
+
+    <h2>Narażone systemy</h2>
+
+    <p>Każdy system, który używa struktur danych z 32-bitowym zapisem czasu ze znakiem, jest z natury narażony na awarię. Pełnej listy takich struktur danych praktycznie nie da się sporządzić, ale istnieją dobrze znane struktury, których dotyczy problem czasu uniksowego:</p>
+
+    <ul>
+      <li>Systemy plików, które zapisują czas w i-węzłach (inode) na 32 bitach, np. ext2, ext3 i ReiserFS.</li>
+      <li>Bazy danych z 32-bitowymi polami czasu.</li>
+      <li>Języki zapytań do baz danych (np. SQL) z poleceniami podobnymi do <code>UNIX_TIMESTAMP()</code>.</li>
+      <li>Wiele 32-bitowych urządzeń z Androidem 4 lub starszym, m.in. ZTE Blade, Google Nexus 7 i tablety Toshiby z Androidem z 2012 roku.</li>
+      <li>Komputery Mac z procesorami PowerPC z ery OS X. Od Mac OS X Tiger ich zegar systemowy zatrzyma się na momencie przepełnienia.</li>
+      <li>32-bitowe urządzenia z iOS, np. iPhone 5 z systemem ok. iOS 9. Nie będzie się dało ich odblokować ani stabilnie ładować, a na ekranie blokady nie pojawi się zegar.</li>
+      <li>W Windows 10 ok. wersji 22H2: jeśli urządzenie x86 (32-bitowe) nie było włączone w chwili przepełnienia i zostanie uruchomione później, zegar systemowy może przeskoczyć na 12 kwietnia 2160 roku, a opcje daty w głównym menu ustawień Windows 10 nie pokażą żadnych liczb do wyboru.</li>
+      <li>W oprogramowaniu zbudowanym w Visual Studio format <code>_gmtime32</code> (odpowiednik 32-bitowej wersji <code>time_t</code>) przepełni się 19 stycznia 2038 o 00:00:00. W programach zbudowanych w wersjach Visual Studio sprzed 2005 roku <code>_gmtime</code> odpowiadał <code>_gmtime32</code>. W 32-bitowych wersjach Visual Studio, aż po Visual Studio 2019, można to wymusić, definiując <code>_USE_32BIT_TIME_T</code>.</li>
+    </ul>
+
+    <h3>Systemy wbudowane</h3>
+
+    <p>Problem Y2038 najprawdopodobniej dotknie systemy wbudowane, które używają dat w obliczeniach albo w dziennikach diagnostycznych. Technologia komputerowa zmienia się co 18–24 miesiące, ale systemy wbudowane projektuje się tak, by działały przez cały okres życia urządzenia, którego są częścią. Niektóre z nich mogą więc wciąż działać w 2038 roku. Zaktualizowanie ich oprogramowania może być trudne, a czasem wręcz niemożliwe. Usunięcie ograniczeń 32-bitowych może wtedy wymagać ich wymiany.</p>
+
+    <p>Systemy wbudowane są powszechnie używane w transporcie, od lotnictwa po samochody. W samochodach mogą to być m.in. układ zapobiegający blokowaniu kół (ABS), elektroniczny układ stabilizacji toru jazdy (ESC/ESP), układ kontroli trakcji (TCS) i automatyczny napęd na cztery koła. Samoloty mogą korzystać z inercyjnych systemów nawigacji i odbiorników GPS.</p>
+
+    <p>Innym ważnym zastosowaniem systemów wbudowanych są urządzenia komunikacyjne, w tym telefony komórkowe i urządzenia podłączone do internetu, np. routery, punkty dostępowe Wi-Fi i kamery IP. Potrzebują one dokładnej daty i godziny, a coraz częściej działają na systemach uniksopodobnych.</p>
+
+    <p>Nie oznacza to jednak, że problem Y2038 dotknie wszystkie systemy wbudowane, bo wiele z nich w ogóle nie potrzebuje dat. Spośród tych, które ich potrzebują, systemy śledzące wyłącznie różnicę między momentami w czasie, a nie bezwzględne daty i godziny, ze względu na charakter obliczeń nie będą miały poważnego problemu. Tak jest w przypadku diagnostyki samochodowej opartej na standardach prawnych, takich jak CARB (California Air Resources Board).</p>
+
+    <h2>Wczesne przypadki</h2>
+
+    <p>W maju 2006 roku pojawiły się doniesienia o wczesnym przejawie problemu Y2038 w oprogramowaniu AOLserver. Zastosowano w nim prowizoryczne obejście dla zapytania do bazy danych, które „nigdy” nie powinno przekroczyć limitu czasu. Zamiast osobno obsłużyć ten szczególny przypadek, w pierwotnym projekcie po prostu ustalono dowolny termin w przyszłości. W domyślnej konfiguracji zapytania przekraczały limit czasu najpóźniej po miliardzie sekund. Jednak miliard sekund przed graniczną datą z 2038 roku przypada na 01:27:28 UTC 13 maja 2006. Dla zapytań wysłanych po tym momencie termin limitu czasu wypadał więc za granicą. Obliczenia limitu czasu ulegały przepełnieniu i zwracały daty z przeszłości, przez co oprogramowanie się zawieszało. Po wykryciu problemu operatorzy AOLservera musieli zmienić plik konfiguracyjny i ustawić niższy limit czasu.</p>
+
+    <p>Wiele rodzajów samopodpisanych certyfikatów CA wygenerowanych w systemach 32-bitowych może mieć bardzo odległe daty wygaśnięcia, przekraczające moment przepełnienia. Przez to certyfikaty te nie będą działały poprawnie, co wpłynie na weryfikację HTTPS w usługach (np. VPN) i na stronach, które ich używają.</p>
+
+    <p>Funkcje ochrony przed złośliwym oprogramowaniem MS Filtering Engine Update w instalacjach Microsoft Exchange Server przestały działać 1 stycznia 2022 roku po aktualizacji. Funkcje te przekształcały numery UpdateVersion (w 9- lub 10-cyfrowym formacie RR-MM-DD-n) na liczby czasu uniksowego, mimo że oznaczały one zupełnie inne wartości. Gdy silnik otrzymał aktualizację 220101001 (22-01-01 v001), odczytał ją jako 2201010001 z dodatkowym zerem blisko końca. Próba zamiany jej na 32-bitowy czas uniksowy nie powiodła się, bo liczba była większa niż 2147483647. Dotknięte serwery Exchange nie działały, dopóki nie wyłączono w nich ochrony przed złośliwym oprogramowaniem. Automatyczną poprawkę opublikowano 5 stycznia 2022 roku.</p>
+
+    <p>W Oracle Access Management w wersji 10.1.4.3 dla Windows komponent Identity Console ustawia ciasteczko z preferencjami interfejsu, które wygasa po 500 000 000 sekund (ok. 15 lat i 312 dni). Od ok. 02:20:48 UTC 17 marca 2022 roku ta data wygaśnięcia wypada po 19 stycznia 2038. Dlatego przy niektórych wyszukiwaniach komponent zgłasza wyjątek: wywołanie <code>gmtime_r()</code> nie potrafi zamienić podanej liczby na datę, którą miałby zapisać w ciasteczku.</p>
+
+    <h2>Rozwiązania</h2>
+
+    <p>Nie istnieje uniwersalne rozwiązanie problemu roku 2038. Na przykład w języku C każda zmiana definicji typu <code>time_t</code> spowodowałaby problemy ze zgodnością kodu we wszystkich aplikacjach, w których zapis daty i godziny zależy od tego, że <code>time_t</code> jest 32-bitową liczbą ze znakiem. Zmiana <code>time_t</code> na 32-bitową liczbę bez znaku rozszerzyłaby zakres do 2106 roku (dokładnie do 06:28:15 UTC w niedzielę 7 lutego 2106). Zaszkodziłoby to jednak programom, które zapisują, odczytują lub przetwarzają daty sprzed 1970 roku, bo takie daty są reprezentowane przez liczby ujemne. Z kolei zwiększenie typu <code>time_t</code> do 64 bitów w istniejącym systemie wprowadziłoby niezgodne zmiany w układzie struktur i w interfejsie binarnym funkcji.</p>
+
+    <p>Większość systemów operacyjnych zaprojektowanych dla sprzętu 64-bitowego już używa 64-bitowych liczb <code>time_t</code> ze znakiem. Wartość 64-bitowa ze znakiem przesuwa moment przepełnienia ponad dwadzieścia razy dalej niż szacowany wiek Wszechświata: na ok. 292 miliardy lat od teraz. Oprogramowanie w systemach 64-bitowych wciąż może jednak powodować problemy, jeśli obsługuje znaczniki czasu za pomocą liczb 32-bitowych. Obliczenia na datach ogranicza też to, że pole <code>tm_year</code> jest 32-bitową liczbą ze znakiem, liczoną od roku 1900. Ogranicza to rok do maksymalnie 2 147 485 547 (2 147 483 647 + 1900).</p>
+
+    <p>Zaproponowano też inne rozwiązania, z których część jest już stosowana, np. zapisywanie milisekund lub mikrosekund od epoki (zwykle od 1 stycznia 1970 albo od 1 stycznia 2000) w 64-bitowej liczbie ze znakiem. Daje to zakres co najmniej 292 000 lat przy rozdzielczości mikrosekundowej. W szczególności Java i JavaScript zapisują bezwzględne znaczniki czasu jako 64-bitowe liczby ze znakiem oznaczające „milisekundy od 1 stycznia 1970”, co będzie działać poprawnie przez najbliższe 292 miliony lat. Inne propozycje nowych sposobów zapisu czasu mają różne dokładności, zakresy i rozmiary (prawie zawsze większe niż 32 bity) i rozwiązują też pokrewne problemy, np. obsługę sekund przestępnych. Przykładem jest TAI64, implementacja standardu międzynarodowego czasu atomowego (TAI), czyli obecnego międzynarodowego standardu czasu rzeczywistego, który definiuje sekundę i układ odniesienia.</p>
+
+    <h3>Wdrożone rozwiązania</h3>
+
+    <ul>
+      <li>Od wersji 1.9.2 języka Ruby (wydanej 18 sierpnia 2010) błąd roku 2038 jest usunięty: w systemach z 32-bitowym <code>time_t</code> czas jest zapisywany w 64-bitowej liczbie ze znakiem.</li>
+      <li>Od wersji 6.0 (wydanej w październiku 2012) system NetBSD używa 64-bitowego <code>time_t</code> zarówno na architekturach 32-, jak i 64-bitowych. Aplikacje skompilowane dla starszych wydań NetBSD z 32-bitowym <code>time_t</code> są obsługiwane przez warstwę zgodności binarnej, ale nadal będzie ich dotyczył problem Y2038.</li>
+      <li>OpenBSD od wersji 5.5, wydanej w maju 2014, również używa 64-bitowego <code>time_t</code> na architekturach 32- i 64-bitowych. W przeciwieństwie do NetBSD nie ma warstwy zgodności binarnej. Aplikacje oczekujące 32-bitowego <code>time_t</code> oraz aplikacje zapisujące czas w czymś innym niż <code>time_t</code> mogą więc przestać działać.</li>
+      <li>Linux początkowo używał 64-bitowego <code>time_t</code> tylko na architekturach 64-bitowych. Czysto 32-bitowego ABI nie zmieniono ze względu na zgodność wsteczną. Od wersji 5.6 z 2020 roku 64-bitowy <code>time_t</code> jest obsługiwany także na architekturach 32-bitowych. Zrobiono to głównie z myślą o wbudowanych systemach Linux.</li>
+      <li>GNU C Library od wersji 2.34 (wydanej w sierpniu 2021) obsługuje 64-bitowy <code>time_t</code> na platformach 32-bitowych z odpowiednią wersją Linuksa. Obsługę włącza się, definiując przy kompilacji makro preprocesora <code>_TIME_BITS</code> o wartości 64.</li>
+      <li>FreeBSD używa 64-bitowego <code>time_t</code> na wszystkich architekturach 32- i 64-bitowych poza 32-bitową i386, gdzie używa 32-bitowego <code>time_t</code> ze znakiem.</li>
+      <li>ABI x32 dla Linuksa (środowisko dla programów z 32-bitowymi adresami, ale z procesorem pracującym w trybie 64-bitowym) używa 64-bitowego <code>time_t</code>. Było to nowe środowisko, więc nie trzeba było zachowywać szczególnej zgodności.</li>
+      <li>Network File System w wersji 4 od grudnia 2000 roku definiuje pola czasu jako <code>struct nfstime4 {int64_t seconds; uint32_t nseconds;}</code>. Wersja 3 obsługuje 32-bitowe wartości bez znaku jako <code>struct nfstime3 {uint32 seconds; uint32 nseconds;};</code>. Wartości pola sekund większe od zera oznaczają daty po północy 1 stycznia 1970, a mniejsze od zera daty sprzed tego momentu. W obu przypadkach, aby uzyskać ostateczny czas, do pola sekund dodaje się pole <code>nseconds</code> (nanosekundy).</li>
+      <li>System plików ext4 z i-węzłami większymi niż 128 bajtów ma dla każdego znacznika czasu dodatkowe pole 32-bitowe. 30 bitów służy w nim do zapisu części nanosekundowej znacznika, a pozostałe 2 bity rozszerzają zakres znaczników do roku 2446.</li>
+      <li>System plików XFS od Linuksa 5.10 ma opcjonalną funkcję „big timestamps”, która rozszerza zakres znaczników czasu do roku 2486.</li>
+      <li>Natywne API systemu OpenVMS obsługuje znaczniki czasu do 31 lipca 31086 roku, ale biblioteka uruchomieniowa C (CRTL) używa dla <code>time_t</code> liczb 32-bitowych. W ramach prac nad zgodnością z rokiem 2000, prowadzonych w 1998 roku, CRTL zmieniono tak, by czas był reprezentowany przez 32-bitowe liczby bez znaku. Rozszerzyło to zakres <code>time_t</code> do 7 lutego 2106.</li>
+      <li>Od MySQL 8.0.28, wydanego w styczniu 2022, funkcje <code>FROM_UNIXTIME()</code>, <code>UNIX_TIMESTAMP()</code> i <code>CONVERT_TZ()</code> obsługują wartości 64-bitowe na platformach, które to umożliwiają. Dotyczy to 64-bitowych wersji Linuksa, macOS i Windows. W starszych wersjach wbudowane funkcje, takie jak <code>UNIX_TIMESTAMP()</code>, po 03:14:07 UTC 19 stycznia 2038 będą zwracać 0.</li>
+      <li>Od MariaDB 11.5.1, wydanej w maju 2024, typ danych <code>TIMESTAMP</code> i funkcje <code>FROM_UNIXTIME()</code>, <code>UNIX_TIMESTAMP()</code> oraz <code>CONVERT_TZ()</code> obsługują 32-bitowe wartości bez znaku w 64-bitowych wersjach Linuksa, macOS i Windows. Rozszerzyło to zakres do 2106-02-07 06:28:15 i pozwoliło przechowywać takie znaczniki czasu w tabelach bez zmiany układu danych, a więc z zachowaniem pełnej zgodności z istniejącymi danymi użytkowników.</li>
+      <li>Od Visual C++ 2005 biblioteka CRT używa 64-bitowego <code>time_t</code>, chyba że zdefiniowano makro preprocesora <code>_USE_32BIT_TIME_T</code>. Samego Windows API błąd roku 2038 nie dotyczy, bo Windows wewnętrznie śledzi czas jako liczbę 100-nanosekundowych odcinków od 1 stycznia 1601 roku w 64-bitowej liczbie ze znakiem. Ta przepełni się dopiero w roku 30 828.</li>
+      <li>Błąd zatrzymującego się zegara systemowego w OS X usunięto najpóźniej w Mac OS X El Capitan.</li>
+      <li>DOSBox-X w wersji 2025.02.01 przestał zależeć od makra <code>Int32x32To64</code> przy obliczeniach czasu.</li>
+      <li>Dla urządzeń z Windows, których zegary przeskoczyły do przodu, istnieje szereg narzędzi do edycji ustawień systemu lub synchronizacji z serwerami czasu, które mogą złagodzić skutki problemu.</li>
+      <li>Poradniki Microsoftu dotyczące składni w Visual Studio odradzają używanie <code>_USE_32BIT_TIME_T</code>, a w 64-bitowych wersjach Visual Studio nie jest ono dozwolone.</li>
+      <li>Mimo wieku tej wersji Oracle Access Managera (18 czerwca 2009) Oracle wydał 6 kwietnia 2022 poprawkę 33983548. Nie wiadomo, by problem dotyczył nowszych wersji Oracle Access Managera.</li>
+    </ul>
+
+    <p class="note">Ze źródła pominięto przypisy, ilustracje, tabelki boczne oraz sekcje „See also”, „References” i „External links”. Oznaczenia „citation needed” z oryginału nie zostały przeniesione. Pełną wersję z przypisami znajdziesz w oryginale.</p>
+  </main>
+
+  <footer>
+    <p><strong>Źródło:</strong> artykuł <a href="https://en.wikipedia.org/w/index.php?title=Year_2038_problem&amp;oldid=1391218705">„Year 2038 problem”</a> z angielskojęzycznej Wikipedii (wersja nr 1391218705, pobrana 17 grudnia 2026). Autorzy: <a href="https://en.wikipedia.org/w/index.php?title=Year_2038_problem&amp;action=history">współtwórcy Wikipedii</a>.</p>
+    <p><strong>Licencja:</strong> oryginał jest udostępniony na licencji <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.pl">Creative Commons Uznanie autorstwa – Na tych samych warunkach 4.0 (CC BY-SA 4.0)</a>. To tłumaczenie jest udostępniane na tej samej licencji.</p>
+    <p><strong>Zmiany:</strong> tekst przetłumaczono na język polski, pominięto przypisy, ilustracje i sekcje końcowe, dodano interaktywny licznik (nie jest częścią oryginału). Tłumaczenie: Claude (Anthropic).</p>
+  </footer>
+
+  <script>
+    const MAX = 2147483647;
+    const fmt = n => n.toLocaleString("pl-PL");
+    function bits32(n) {
+      const s = ((n | 0) >>> 0).toString(2).padStart(32, "0");
+      return '<span class="sign">' + s[0] + "</span>" + [...s.slice(1)].map((b, i) => (i % 8 === 7 ? b + " " : b)).join("");
+    }
+    function tick() {
+      const now = Math.floor(Date.now() / 1000);
+      document.getElementById("now").textContent = fmt(now) + " s";
+      document.getElementById("bits").innerHTML = bits32(now);
+      document.getElementById("fill").style.width = (now / MAX * 100).toFixed(4) + "%";
+      let s = MAX - now;
+      const d = Math.floor(s / 86400); s %= 86400;
+      const h = Math.floor(s / 3600); s %= 3600;
+      const m = Math.floor(s / 60); s %= 60;
+      document.getElementById("left").textContent = `${fmt(d)} dni, ${h} h ${m} min ${s} s`;
+    }
+    tick(); setInterval(tick, 1000);
+    document.getElementById("sim").addEventListener("click", () => {
+      const before = MAX, after = (MAX + 1) | 0;
+      const iso = t => new Date(t * 1000).toISOString().replace("T", " ").replace(".000Z", " UTC");
+      document.getElementById("simout").innerHTML =
+        `${fmt(before)} → ${iso(before)}<br>` +
+        `+1 s w 32 bitach → ${fmt(after)} → <strong>${iso(after)}</strong><br>` +
+        `<span class="bits">${bits32(after)}</span>`;
+    });
+  </script>
+</body>
+</html>
