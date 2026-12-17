@@ -170,7 +170,7 @@
     const fmt = n => n.toLocaleString("pl-PL");
     function bits32(n) {
       const s = ((n | 0) >>> 0).toString(2).padStart(32, "0");
-      return '<span class="sign">' + s[0] + "</span>" + [...s.slice(1)].map((b, i) => (i % 8 === 7 ? b + " " : b)).join("");
+      return '<span class="sign">' + s[0] + "</span>" + [...s.slice(1)].map((b, i) => (i % 8 === 6 ? b + " " : b)).join("");
     }
     function tick() {
       const now = Math.floor(Date.now() / 1000);
